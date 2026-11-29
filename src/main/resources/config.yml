@@ -412,4 +412,4 @@ messages:
   # Told to ops when a newer version is on SpigotMC. {latest} is the new
   # version, {running} this one's. The link opens the SpigotMC page.
   update: "{prefix}Paintball <white>{latest}</white> is out <#9AA0A6>(you have {running}).</#9AA0A6> "
-  update-link: "<#FFD23F><underlined>Get it on SpigotMC"
+  update-link: "<#FFD23F><underlined>Update"
