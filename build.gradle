@@ -15,7 +15,9 @@ java {
 // Spigot or Paper, 1.21.11 and newer: the marker is fired by holding use (a
 // CONSUMABLE that never finishes, which needs the use_effects component 1.21.11
 // added so a player can still run while holding it), and a left click aims
-// because swing_animation and attack_range (also 1.21.11) take the swing away.
+// because the swing component and attack_range (also 1.21.11) take the swing
+// away. The swing component is swing_animation through 26.2 and
+// attack_animation from 26.3; Loadout asks for whichever the server accepts.
 // Bukkit has no API for those components, so the plugin writes them as an item
 // string the server parses (Loadout); compiling against the Spigot API is what
 // keeps anything Paper-only out. A 1.21.11 server runs on Java 21.
@@ -130,6 +132,9 @@ dependencies {
     implementation 'ai.resourcepack:common:0.8.1'
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.0'
+    // Loadout's marker components are chosen without a server, but the class
+    // itself mentions Bukkit (the cooldown key is built as it loads).
+    testImplementation 'org.spigotmc:spigot-api:1.21.4-R0.1-SNAPSHOT'
 }
 
 test {
