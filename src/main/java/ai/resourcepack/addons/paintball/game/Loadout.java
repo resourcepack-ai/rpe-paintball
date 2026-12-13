@@ -21,6 +21,7 @@ import org.bukkit.inventory.meta.components.UseCooldownComponent;
 import org.bukkit.persistence.PersistentDataType;
 
 import java.util.List;
+import java.util.function.Predicate;
 
 /** What a player carries: in a match, and in the lobby. */
 public final class Loadout {
@@ -40,13 +41,36 @@ public final class Loadout {
 
     /**
      * How a marker is held, as item components. Bukkit has no API for these
-     * (they are 1.21.11's), so they go in as the string /give would take,
-     * parsed by the server itself, on Spigot and Paper alike. A left click aims
-     * rather than swings: no swing animation, and no reach to hit anybody with,
-     * so every left click is a miss the server hears.
+     * (they are 1.21.11's, and 26.3 replaced the animation), so they go in as
+     * the string /give would take, parsed by the server itself, on Spigot and
+     * Paper alike. A left click aims rather than swings: no swing animation,
+     * and no reach to hit anybody with, so every left click is a miss the
+     * server hears.
+     *
+     * <p>26.3 removed {@code minecraft:swing_animation} and split it into
+     * {@code minecraft:attack_animation} and {@code minecraft:interact_animation}.
+     * The left click is the attack, so 26.3 is asked for
+     * {@code attack_animation} with a {@code duration} of 0: there it is a
+     * non-negative int, and 0 is no swing. A 1.21.11 through 26.2 server still
+     * has {@code swing_animation}. Whichever the server accepts is used, and
+     * if it accepts neither, the reach still goes to nothing. Each try is its
+     * own string. The trigger is another string after that, so a server that
+     * rejects an animation does not also drop the firing.
      */
-    private static final String MARKER_HANDS = "minecraft:swing_animation={type:\"none\"},"
-            + "minecraft:attack_range={min_reach:0f,max_reach:0f,min_creative_reach:0f,max_creative_reach:0f,hitbox_margin:0f}";
+    private static final String MARKER_REACH = "minecraft:attack_range={min_reach:0f,max_reach:0f,"
+            + "min_creative_reach:0f,max_creative_reach:0f,hitbox_margin:0f}";
+
+    /** 26.3 and newer. */
+    private static final String MARKER_ATTACK_ANIMATION = "minecraft:attack_animation={type:\"none\",duration:0}";
+
+    /** 1.21.11 through 26.2. */
+    private static final String MARKER_SWING_ANIMATION = "minecraft:swing_animation={type:\"none\"}";
+
+    /** Tried in order, newest first. The last is the reach on its own. */
+    private static final List<String> MARKER_HANDS = List.of(
+            MARKER_ATTACK_ANIMATION + "," + MARKER_REACH,
+            MARKER_SWING_ANIMATION + "," + MARKER_REACH,
+            MARKER_REACH);
 
     /**
      * How it fires. Right-click "eats" it for an hour with no animation and no
@@ -57,31 +81,125 @@ public final class Loadout {
             + "sound:\"minecraft:intentionally_empty\",has_consume_particles:false},"
             + "minecraft:use_effects={can_sprint:true,speed_multiplier:1.0f,interact_vibrations:false}";
 
-    private static boolean warnedComponents;
+    /** The hands string this server accepted, once a marker has asked. Null when it accepted none. */
+    private static String acceptedHands;
+    private static boolean probedHands;
+    /** Why the hands were refused, kept for the one warning. */
+    private static String handsRefusal = "";
+
+    private static boolean warnedHands;
+    private static boolean warnedTrigger;
 
     /**
-     * {@code item} with {@code extra} components added, through the server's
-     * own item parser: the item's components as a string, and these after them.
-     * An item the parser refuses comes back unchanged, said once in the log,
-     * because a marker without them still fires, only with a swing.
+     * The hands string the server is given, then the trigger when {@code fires}.
+     * {@code handsAccepted} is asked in order and the first it takes is the one
+     * used; the trigger is never passed to it and never joined onto a hands
+     * string, so a refused animation cannot take the firing with it.
      */
-    static ItemStack withComponents(ItemStack item, String extra) {
+    static List<String> markerComponentPlan(boolean fires, Predicate<String> handsAccepted) {
+        String hands = null;
+        for (String attempt : MARKER_HANDS) {
+            if (handsAccepted.test(attempt)) {
+                hands = attempt;
+                break;
+            }
+        }
+        if (hands == null) return fires ? List.of(MARKER_TRIGGER) : List.of();
+        return fires ? List.of(hands, MARKER_TRIGGER) : List.of(hands);
+    }
+
+    /** Said once when the animation was refused and the reach was kept. */
+    static String swingWarning(String reason, boolean stillFires) {
+        return "The server would not take the marker's swing component (" + reason + "). "
+                + (stillFires ? "It still fires, but a left click swings instead of aiming."
+                : "A left click swings instead of aiming.");
+    }
+
+    /** Said once when the reach was refused too. */
+    static String handsWarning(String reason, boolean stillFires) {
+        return "The server would not take the marker's hands components (" + reason + "). "
+                + (stillFires ? "It still fires, but a left click swings and can hit somebody."
+                : "A left click swings and can hit somebody.");
+    }
+
+    /** Said once when the trigger was refused. */
+    static String triggerWarning(String reason) {
+        return "The server would not take the marker's trigger (" + reason + "). The marker will not fire.";
+    }
+
+    /**
+     * {@code item} with the marker's components, through the server's own item
+     * parser. Hands are whichever attempt the server accepts; the trigger, when
+     * {@code fires}, is parsed on its own afterwards. A refusal is said once,
+     * and only for what was actually lost.
+     */
+    static ItemStack withComponents(ItemStack item, boolean fires) {
+        ItemStack out = applyHands(item);
+        if (!fires) return out;
+        try {
+            ItemStack triggered = parseComponents(out, MARKER_TRIGGER);
+            warnHandsIfNeeded(true);
+            return triggered;
+        } catch (IllegalArgumentException e) {
+            warnHandsIfNeeded(false);
+            warnTrigger(e);
+            return out;
+        }
+    }
+
+    private static ItemStack applyHands(ItemStack item) {
+        if (probedHands && acceptedHands != null) {
+            try {
+                return parseComponents(item, acceptedHands);
+            } catch (IllegalArgumentException ignored) {
+                // Accepted once, refused now: ask again, and still keep the trigger.
+                probedHands = false;
+                acceptedHands = null;
+            }
+        }
+        if (probedHands) return item;
+        StringBuilder why = new StringBuilder();
+        ItemStack[] accepted = {null};
+        List<String> found = markerComponentPlan(false, extra -> {
+            try {
+                accepted[0] = parseComponents(item, extra);
+                return true;
+            } catch (IllegalArgumentException e) {
+                if (!why.isEmpty()) why.append("; ");
+                why.append(e.getMessage());
+                return false;
+            }
+        });
+        probedHands = true;
+        acceptedHands = found.isEmpty() ? null : found.get(0);
+        handsRefusal = why.toString();
+        return accepted[0] == null ? item : accepted[0];
+    }
+
+    private static void warnHandsIfNeeded(boolean stillFires) {
+        if (warnedHands) return;
+        boolean none = acceptedHands == null;
+        if (!none && !MARKER_REACH.equals(acceptedHands)) return;
+        warnedHands = true;
+        String message = none ? handsWarning(handsRefusal, stillFires) : swingWarning(handsRefusal, stillFires);
+        Bukkit.getLogger().warning("[RPEPaintball] " + message);
+    }
+
+    private static void warnTrigger(IllegalArgumentException e) {
+        if (warnedTrigger) return;
+        warnedTrigger = true;
+        Bukkit.getLogger().warning("[RPEPaintball] " + triggerWarning(e.getMessage()));
+    }
+
+    /** {@code item} with {@code extra} components added. A refusal is thrown, so the caller can try another string. */
+    private static ItemStack parseComponents(ItemStack item, String extra) {
         ItemMeta meta = item.getItemMeta();
         String own = meta == null ? "[]" : meta.getAsComponentString();
         String inner = own.length() >= 2 ? own.substring(1, own.length() - 1) : "";
         String spec = "minecraft:" + item.getType().name().toLowerCase(java.util.Locale.ROOT) + "[" + (inner.isEmpty() ? extra : inner + "," + extra) + "]";
-        try {
-            ItemStack out = Bukkit.getItemFactory().createItemStack(spec);
-            out.setAmount(item.getAmount());
-            return out;
-        } catch (IllegalArgumentException e) {
-            if (!warnedComponents) {
-                warnedComponents = true;
-                Bukkit.getLogger().warning("[RPEPaintball] The server would not take the marker's components ("
-                        + e.getMessage() + "). It still fires, but a left click swings instead of aiming.");
-            }
-            return item;
-        }
+        ItemStack out = Bukkit.getItemFactory().createItemStack(spec);
+        out.setAmount(item.getAmount());
+        return out;
     }
 
     public static boolean isMarker(Content content, ItemStack stack) {
@@ -129,7 +247,7 @@ public final class Loadout {
             meta.setMaxStackSize(1);
             item.setItemMeta(meta);
         }
-        return withComponents(item, fires ? MARKER_HANDS + "," + MARKER_TRIGGER : MARKER_HANDS);
+        return withComponents(item, fires);
     }
 
     static ItemStack mask(Content content, Paint paint) {
