@@ -43,19 +43,31 @@ public final class Loadout {
      * (they are 1.21.11's), so they go in as the string /give would take,
      * parsed by the server itself, on Spigot and Paper alike. A left click aims
      * rather than swings: no swing animation, and no reach to hit anybody with,
-     * so every left click is a miss the server hears.
+     * so every left click is a miss the server hears. Minecraft 26.1 split
+     * swing_animation into attack_animation and interact_animation, so each
+     * spelling is tried in turn: the first the server takes is used.
      */
-    private static final String MARKER_HANDS = "minecraft:swing_animation={type:\"none\"},"
-            + "minecraft:attack_range={min_reach:0f,max_reach:0f,min_creative_reach:0f,max_creative_reach:0f,hitbox_margin:0f}";
+    private static final String MARKER_REACH =
+            "minecraft:attack_range={min_reach:0f,max_reach:0f,min_creative_reach:0f,max_creative_reach:0f,hitbox_margin:0f}";
+    private static final String[] MARKER_HANDS = {
+            "minecraft:attack_animation={type:\"none\"}," + MARKER_REACH,
+            "minecraft:swing_animation={type:\"none\"}," + MARKER_REACH,
+    };
 
     /**
      * How it fires. Right-click "eats" it for an hour with no animation and no
      * sound, which is how the server learns the trigger is held, every tick;
-     * use_effects keeps the player at full speed while it is.
+     * use_effects keeps the player at full speed while it is. The silent sound
+     * is the registered minecraft:intentionally_empty up to 26.3; 26.4 removed
+     * that sound event, and there it is named inline, which plays nothing.
      */
-    private static final String MARKER_TRIGGER = "minecraft:consumable={consume_seconds:3600f,animation:\"none\","
-            + "sound:\"minecraft:intentionally_empty\",has_consume_particles:false},"
-            + "minecraft:use_effects={can_sprint:true,speed_multiplier:1.0f,interact_vibrations:false}";
+    private static final String MARKER_USE = "minecraft:use_effects={can_sprint:true,speed_multiplier:1.0f,interact_vibrations:false}";
+    private static final String[] MARKER_TRIGGER = {
+            "minecraft:consumable={consume_seconds:3600f,animation:\"none\",sound:\"minecraft:intentionally_empty\",has_consume_particles:false}," + MARKER_USE,
+            "minecraft:consumable={consume_seconds:3600f,animation:\"none\",sound:{sound_id:\"minecraft:intentionally_empty\"},has_consume_particles:false}," + MARKER_USE,
+    };
+    /** Which spellings of MARKER_HANDS and MARKER_TRIGGER this server took, once found. */
+    private static int handsSpelling = -1, triggerSpelling = -1;
 
     private static boolean warnedComponents;
 
@@ -65,7 +77,8 @@ public final class Loadout {
      * An item the parser refuses comes back unchanged, said once in the log,
      * because a marker without them still fires, only with a swing.
      */
-    static ItemStack withComponents(ItemStack item, String extra) {
+    /** The item with these components added, or null when the server will not parse them. */
+    private static ItemStack tryComponents(ItemStack item, String extra) {
         ItemMeta meta = item.getItemMeta();
         String own = meta == null ? "[]" : meta.getAsComponentString();
         String inner = own.length() >= 2 ? own.substring(1, own.length() - 1) : "";
@@ -75,13 +88,44 @@ public final class Loadout {
             out.setAmount(item.getAmount());
             return out;
         } catch (IllegalArgumentException e) {
+            lastComponentError = e.getMessage();
+            return null;
+        }
+    }
+
+    private static String lastComponentError;
+
+    /**
+     * The marker's components, in the first spelling this server takes. Each
+     * part is found once, on its own, so a later item does not try them all.
+     */
+    private static ItemStack withMarkerComponents(ItemStack item, boolean fires) {
+        if (handsSpelling < 0) handsSpelling = firstTaken(item, MARKER_HANDS);
+        if (fires && triggerSpelling < 0) triggerSpelling = firstTaken(item, MARKER_TRIGGER);
+        if (handsSpelling >= MARKER_HANDS.length || (fires && triggerSpelling >= MARKER_TRIGGER.length)) {
             if (!warnedComponents) {
                 warnedComponents = true;
                 Bukkit.getLogger().warning("[RPEPaintball] The server would not take the marker's components ("
-                        + e.getMessage() + "). It still fires, but a left click swings instead of aiming.");
+                        + lastComponentError + "). It still fires, but a left click swings instead of aiming.");
             }
-            return item;
         }
+        StringBuilder extra = new StringBuilder();
+        if (handsSpelling < MARKER_HANDS.length) extra.append(MARKER_HANDS[handsSpelling]);
+        if (fires && triggerSpelling < MARKER_TRIGGER.length) {
+            if (extra.length() > 0) extra.append(',');
+            extra.append(MARKER_TRIGGER[triggerSpelling]);
+        }
+        if (extra.length() == 0) return item;
+        ItemStack out = tryComponents(item, extra.toString());
+        return out != null ? out : item;
+    }
+
+    /** The index of the first spelling the server parses, or the list's length when none. */
+    private static int firstTaken(ItemStack item, String[] spellings) {
+        for (int i = 0; i < spellings.length; i++) {
+            if (tryComponents(item, spellings[i]) != null) return i;
+        }
+        return spellings.length;
     }
 
     public static boolean isMarker(Content content, ItemStack stack) {
@@ -129,8 +173,11 @@ public final class Loadout {
             meta.setMaxStackSize(1);
             item.setItemMeta(meta);
         }
-        return withComponents(item, fires ? MARKER_HANDS + "," + MARKER_TRIGGER : MARKER_HANDS);
+        return withMarkerComponents(item, fires);
     }
+
+    /** {@code minecraft:intentionally_empty}, or null on 26.4+, which has none. */
+    private static final Sound SILENT = org.bukkit.Registry.SOUNDS.get(org.bukkit.NamespacedKey.minecraft("intentionally_empty"));
 
     static ItemStack mask(Content content, Paint paint) {
         ItemStack item = content.item("mask_" + paint.id());
@@ -144,7 +191,9 @@ public final class Loadout {
         worn.setSwappable(false);
         worn.setDispensable(false);
         worn.setDamageOnHurt(false);
-        worn.setEquipSound(Sound.INTENTIONALLY_EMPTY);
+        // Silent where the game still has its empty sound. 26.4 removed it, and
+        // naming the constant there throws, so it is looked up, not named.
+        if (SILENT != null) worn.setEquipSound(SILENT);
         meta.setEquippable(worn);
         item.setItemMeta(meta);
         return item;
