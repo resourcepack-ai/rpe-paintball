@@ -88,6 +88,15 @@
       },
       {
         "formats": {
+          "min_inclusive": 104,
+          "max_inclusive": 104
+        },
+        "min_format": 104,
+        "max_format": 104,
+        "directory": "rpe_shader_v104"
+      },
+      {
+        "formats": {
           "min_inclusive": 84,
           "max_inclusive": 84
         },
@@ -130,6 +139,15 @@
         "min_format": 97,
         "max_format": 97,
         "directory": "rpai_dialog_v97"
+      },
+      {
+        "formats": {
+          "min_inclusive": 104,
+          "max_inclusive": 104
+        },
+        "min_format": 104,
+        "max_format": 104,
+        "directory": "rpai_dialog_v104"
       }
     ]
   }
